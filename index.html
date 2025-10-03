@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Joystick Canvas</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <!-- some good standard css from a cdn-->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/normalize.css@8.0.1/normalize.css">
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+        }
+        #map-elements {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none;
+        }
+        #map-elements > * {
+            position: absolute;
+            display: block;
+            pointer-events: auto;
+        }
+        .text-box {
+            background-color: white;
+            padding: .1rem 2rem;
+            border: 1px solid black;
+            border-radius: 0px;
+            box-shadow: 0.4rem 0.4rem rgba(0, 0, 0, 1);
+            pointer-events: auto;
+        }
+        /* Display favicon next to all links */
+        a {
+            position: relative;
+            padding-left: 22px;
+        }
+        a.favicon-loaded::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 16px;
+            height: 16px;
+            background-image: var(--favicon-url);
+            background-size: contain;
+            background-repeat: no-repeat;
+            border-radius: 2px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Set canvas to full screen with high DPI support
+        function resizeCanvas() {
+            const devicePixelRatio = window.devicePixelRatio || 1;
+
+            // Set actual size in memory (scaled for retina)
+            canvas.width = window.innerWidth * devicePixelRatio;
+            canvas.height = window.innerHeight * devicePixelRatio;
+
+            // Scale back down using CSS
+            canvas.style.width = window.innerWidth + 'px';
+            canvas.style.height = window.innerHeight + 'px';
+
+            // Scale the drawing context so everything draws at the correct size
+            ctx.scale(devicePixelRatio, devicePixelRatio);
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        // Game state
+        const centerX = window.innerWidth / 2;
+        const centerY = window.innerHeight / 2;
+        const centerRadius = 40; // Radius of the center circle
+
+        // Speed configuration
+        const minSpeedRadius = 40; // Minimum speed when mouse is at this distance
+        const maxSpeedRadius = 250; // Maximum speed when mouse is beyond this distance
+        const minSpeed = 0.1; // Minimum movement speed
+        const maxSpeed = 1.8; // Maximum movement speed
+
+        let playerX = 0; // World coordinates
+        let playerY = 0;
+        let cameraX = 0; // Camera follows player
+        let cameraY = 0;
+        let isMoving = false;
+        let moveDirectionX = 0;
+        let moveDirectionY = 0;
+        let currentSpeed = 0;
+        let mouseX = 0;
+        let mouseY = 0;
+
+        // Path trail
+        const pathPoints = [];
+        const maxPathLength = 100000; // Maximum number of points to keep in trail
+
+        // Mouse event handlers
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            mouseX = e.clientX - rect.left;
+            mouseY = e.clientY - rect.top;
+
+            // Convert screen coordinates to world coordinates
+            const worldMouseX = mouseX - centerX + cameraX;
+            const worldMouseY = mouseY - centerY + cameraY;
+
+            // Calculate distance from player (world position)
+            const dx = worldMouseX - playerX;
+            const dy = worldMouseY - playerY;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+
+            if (distance > centerRadius) {
+                // Mouse is outside center circle - start moving
+                isMoving = true;
+                // Calculate direction vector (normalized) from player to mouse in world space
+                const length = Math.sqrt(dx * dx + dy * dy);
+                moveDirectionX = dx / length;
+                moveDirectionY = dy / length;
+
+                // Calculate speed based on distance
+                const speedDistance = Math.max(0, distance - centerRadius);
+                const speedRadius = Math.min(speedDistance, maxSpeedRadius - centerRadius);
+                const speedRatio = Math.max(0, Math.min(1, speedRadius / (maxSpeedRadius - minSpeedRadius)));
+                currentSpeed = minSpeed + (maxSpeed - minSpeed) * speedRatio;
+            } else {
+                // Mouse is in center circle - stop moving
+                isMoving = false;
+                currentSpeed = 0;
+            }
+        });
+
+        canvas.addEventListener('mouseleave', () => {
+            // Stop moving when mouse leaves canvas
+            isMoving = false;
+            currentSpeed = 0;
+        });
+
+        // Update HTML map elements positions
+        function updateMapElements() {
+            const mapElements = document.querySelectorAll('#map-elements>*');
+            mapElements.forEach(element => {
+                const worldX = parseFloat(element.dataset.x);
+                const worldY = parseFloat(element.dataset.y);
+
+                // Convert world coordinates to screen coordinates
+                const screenX = worldX - cameraX + centerX;
+                const screenY = worldY - cameraY + centerY;
+
+                // Update element position
+                element.style.transform = `translate(${screenX}px, ${screenY}px)`;
+            });
+        }
+
+        // Animation loop
+        function animate() {
+            // Update camera to follow player smoothly
+            const cameraSpeed = 0.1;
+            cameraX += (playerX - cameraX) * cameraSpeed;
+            cameraY += (playerY - cameraY) * cameraSpeed;
+
+            // Clear canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Apply camera transform
+            ctx.save();
+            ctx.translate(-cameraX + centerX, -cameraY + centerY);
+
+            // Update player position if moving
+            if (isMoving && currentSpeed > 0) {
+                // Move player in current direction
+                playerX += moveDirectionX * currentSpeed;
+                playerY += moveDirectionY * currentSpeed;
+
+                // Add current position to path trail
+                pathPoints.push({ x: playerX, y: playerY });
+
+                // Limit path length
+                if (pathPoints.length > maxPathLength) {
+                    pathPoints.shift();
+                }
+            }
+
+            // Draw path trail as dashed black line
+            if (pathPoints.length > 1) {
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+                ctx.lineWidth = 3;
+                ctx.lineCap = 'round';
+                ctx.setLineDash([8, 12]); // Dash pattern: 8px dash, 12px gap
+
+                ctx.beginPath();
+                ctx.moveTo(pathPoints[0].x, pathPoints[0].y);
+
+                for (let i = 1; i < pathPoints.length; i++) {
+                    ctx.lineTo(pathPoints[i].x, pathPoints[i].y);
+                }
+
+                ctx.stroke();
+                ctx.setLineDash([]); // Reset dash pattern
+            }
+
+            // Draw max speed zone (outer band around player)
+            ctx.strokeStyle = 'rgba(255, 100, 100, 0.2)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([10, 5]);
+            ctx.beginPath();
+            ctx.arc(playerX, playerY, maxSpeedRadius, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Draw min speed zone (middle band around player)
+            ctx.strokeStyle = 'rgba(100, 255, 100, 0.2)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([5, 10]);
+            ctx.beginPath();
+            ctx.arc(playerX, playerY, minSpeedRadius, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Draw center circle (around player)
+            ctx.strokeStyle = 'rgba(100, 100, 100, 0.3)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(playerX, playerY, centerRadius, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Draw player dot
+            ctx.fillStyle = '#ff4444';
+            ctx.beginPath();
+            ctx.arc(playerX, playerY, 8, 0, Math.PI * 2);
+            ctx.fill();
+
+
+            // Restore camera transform
+            ctx.restore();
+
+            // Update HTML map elements positions
+            updateMapElements();
+
+            requestAnimationFrame(animate);
+        }
+
+        // Start animation
+        animate();
+
+        // Function to get favicon from a URL using Google Favicon Service
+        function getFaviconUrl(url) {
+            try {
+                const urlObj = new URL(url);
+                const domain = urlObj.hostname;
+                // Use Google's favicon service which handles CORS
+                return `https://www.google.com/s2/favicons?domain=${domain}&sz=32`;
+            } catch (error) {
+                console.warn(`Failed to get favicon for ${url}:`, error);
+                return null;
+            }
+        }
+
+        // Function to load favicon for a link element
+        function loadFaviconForLink(linkElement) {
+            const url = linkElement.href;
+            if (!url || !url.startsWith('http')) return;
+
+            const faviconUrl = getFaviconUrl(url);
+            if (faviconUrl) {
+                linkElement.classList.add('favicon-loaded');
+                linkElement.style.setProperty('--favicon-url', `url("${faviconUrl}")`);
+            }
+        }
+
+        // Load favicons for all links when page loads
+        document.addEventListener('DOMContentLoaded', () => {
+            const links = document.querySelectorAll('a[href^="http"]');
+            links.forEach(loadFaviconForLink);
+        });
+    </script>
+
+    <section id="map-elements">
+        <article class="text-box" data-x="0" data-y="-100">
+            <h1>Welcome to Goscha's Realm</h1>
+        </article>
+        <article class="text-box" data-x="200" data-y="0">
+            <p>What Goscha likes... -&gt;</p>
+        </article>
+        <article class="text-box" data-x="-200" data-y="30">
+            <p> &lt;- The professional Goscha</p>
+        </article>
+        <article data-x="0" data-y="320">
+            <a href="https://www.justgoscha.com">justgoscha.com</a>
+        </article>
+    </section>
+    <section id="speaking-elements">
+        <article data-x-start="-400" data-y-start="-400" data-x-end="400" data-y-end="400">
+            <div class="random">
+                <div class="speaking sequence">
+                    <p>So, there are some random sentences that I can say in sequence</p>
+                    <p>Just like this one...</p>
+                    <p>They appear in the sequence that they are in the document</p>
+                </div>
+                <div class="thinking sequence">
+                    <p>They same think for thoughts...</p>
+                    <p>They can also appear in a sequence.</p>
+                    <p>Just a different style</p>
+                </div>
+                <p class="thinking">Random thoughts, can appear at any time and in any order. While the player is in the area of data-x and y</p>
+                <p class="thinking" data-probability="0.1">This thought has only a 10% likelihood of appearing</p>
+                <p class="speaking">If thoughts and sayings don't have a probability they will appear 100% of the time. But the order will be random.</p>
+            </div>
+        </article>
+        <article data-x-start="400" data-y-start="400" data-x-end="800" data-y-end="1000">
+            <div class="sequence">
+                <p class="thinking">Should I say this?</p>
+                <p class="speaking">I think you're lost. There's nothing this way.</p>
+                <p class="speaking">No seriously... There is probably just wasteland</p>
+            </div>
+        </article>
+    </section>
+    <section id="log">
+        <!-- Here all the thoughts appear that have been spoken or thought, with a timestamp. Also current thoughts and sayings appear here.-->
+    </section>
+    <section id="active-thought-or-saying">
+        <!-- Here the current thought or saying appears. It fades over time. It basically gets copied from the section above once their time comes. -->
+    </section>
+</body>
+</html>
