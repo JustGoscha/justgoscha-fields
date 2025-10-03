@@ -57,6 +57,118 @@
             border-radius: 2px;
             box-shadow: 0 1px 3px rgba(0,0,0,0.2);
         }
+
+        #speaking-elements {
+            display: none
+        }
+
+        #speaking-elements > *{
+            display: none
+        }
+
+        #active-thought-or-saying {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(45px, -40px);
+            z-index: 100;
+            pointer-events: none;
+            max-width: 300px;
+        }
+
+        #active-thought-or-saying .thinking,
+        #active-thought-or-saying .speaking {
+            display: inline-block;
+            font-family: monospace;
+            padding: 0.5rem 1rem;
+            margin-bottom: 0.25rem;
+            opacity: 1;
+            transition: opacity 2s ease-out;
+        }
+
+        #active-thought-or-saying .thinking {
+            background-color: rgba(255, 255, 255, 1);
+            border: 1px dashed black; 
+            border-radius: 16px;
+            font-style: italic;
+        }
+
+        #active-thought-or-saying .speaking {
+            background-color: rgba(255, 255, 255, 1);
+            border: 1px solid black;
+        }
+
+        #active-thought-or-saying .fade {
+            opacity: 0;
+        }
+
+        #active-thought-or-saying .waiting-for-click::after {
+            content: '↓';
+            display: inline-block;
+            margin-left: 0.3rem;
+            animation: blink 1s infinite;
+        }
+
+        #active-thought-or-saying .waiting-for-click.last-message::after {
+            content: '×';
+            text-decoration: underline;
+        }
+
+        @keyframes blink {
+            0%, 49% { opacity: 1; }
+            50%, 100% { opacity: 0; }
+        }
+
+        #log {
+            position: fixed;
+            bottom: 10px;
+            left: 10px;
+            max-width: 400px;
+            max-height: 200px;
+            overflow-y: auto;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 0.5rem;
+            border-radius: 4px;
+            font-size: 0.8rem;
+            display: none; /* Hidden by default, can be toggled */
+            z-index: 50;
+        }
+
+        #log .entry {
+            margin-bottom: 0.25rem;
+            padding: 0.25rem;
+            border-bottom: 1px solid #ddd;
+        }
+
+        #log .timestamp {
+            color: #666;
+            font-size: 0.7rem;
+        }
+
+        #log .coords {
+            color: #888;
+            font-size: 0.7rem;
+        }
+
+        #controls-info {
+            position: fixed;
+            top: 10px;
+            right: 10px;
+            background: rgba(0, 0, 0, 0.8);
+            color: white;
+            padding: 0.5rem 1rem;
+            border-radius: 4px;
+            font-size: 0.9rem;
+            z-index: 200;
+            opacity: 1;
+            transition: opacity 1s ease-out;
+        }
+
+        #controls-info.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
     </style>
 </head>
 <body>
@@ -244,6 +356,8 @@
             ctx.arc(playerX, playerY, 8, 0, Math.PI * 2);
             ctx.fill();
 
+            // Draw debug areas
+            drawDebugAreas();
 
             // Restore camera transform
             ctx.restore();
@@ -251,11 +365,11 @@
             // Update HTML map elements positions
             updateMapElements();
 
+            // Check speaking/thinking areas
+            checkSpeakingAreas();
+
             requestAnimationFrame(animate);
         }
-
-        // Start animation
-        animate();
 
         // Function to get favicon from a URL using Google Favicon Service
         function getFaviconUrl(url) {
@@ -287,6 +401,515 @@
             const links = document.querySelectorAll('a[href^="http"]');
             links.forEach(loadFaviconForLink);
         });
+
+        // ========== SPEAKING/THINKING SYSTEM ==========
+        // Handles both thinking and speaking uniformly using the same logic
+        // Only difference is CSS class (.thinking vs .speaking) for styling
+        
+        let DEBUG_MODE = true; // Set to true to show trigger areas
+        let SHOW_LOG = false; // Set to true to show log
+        
+        const speakingState = {
+            activeAreas: new Set(),
+            processedThoughts: new Set(), // Track which items (thinking/speaking) have been shown
+            currentSequences: new Map(), // Track progress in sequences (thinking/speaking)
+            randomTimeouts: new Map(), // Track random item timers per area
+            activeThoughtElement: null,
+            runningSequences: new Set(), // Track which sequence IDs are currently running
+            currentDisplayType: null, // 'thinking' or 'speaking' or null (prevents both showing at once)
+            waitingForClick: false,
+            clickCallback: null
+        };
+
+        // Check if any sequence in a random container is running
+        function isSequenceRunningInRandom(randomContainer, area) {
+            const sequences = randomContainer.querySelectorAll('.sequence');
+            for (const seq of sequences) {
+                const seqId = getThoughtId(seq, area);
+                if (speakingState.runningSequences.has(seqId)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Handle click for advancing sequences
+        document.addEventListener('click', (e) => {
+            if (speakingState.waitingForClick && speakingState.clickCallback) {
+                e.stopPropagation();
+                speakingState.waitingForClick = false;
+                const callback = speakingState.clickCallback;
+                speakingState.clickCallback = null;
+                callback();
+            }
+        });
+
+        // Check if player is in an area
+        function isInArea(area) {
+            const xStart = parseFloat(area.dataset.xStart);
+            const yStart = parseFloat(area.dataset.yStart);
+            const xEnd = parseFloat(area.dataset.xEnd);
+            const yEnd = parseFloat(area.dataset.yEnd);
+            
+            return playerX >= xStart && playerX <= xEnd && 
+                   playerY >= yStart && playerY <= yEnd;
+        }
+
+        // Get unique ID for a thought element
+        function getThoughtId(element, area) {
+            const areaId = Array.from(document.querySelectorAll('#speaking-elements > article')).indexOf(area);
+            const thoughtIndex = Array.from(area.querySelectorAll('p, div.sequence')).indexOf(element);
+            return `area${areaId}-thought${thoughtIndex}-${element.className}`;
+        }
+
+        // Add thought to log
+        function addToLog(text, className) {
+            const log = document.getElementById('log');
+            const entry = document.createElement('div');
+            entry.className = 'entry';
+            
+            const timestamp = new Date().toLocaleTimeString();
+            const coords = `(${Math.round(playerX)}, ${Math.round(playerY)})`;
+            
+            entry.innerHTML = `
+                <div class="timestamp">${timestamp}</div>
+                <div class="${className}">${text}</div>
+                <div class="coords">${coords}</div>
+            `;
+            
+            log.appendChild(entry);
+            log.scrollTop = log.scrollHeight;
+        }
+
+        // Get type of element (thinking or speaking)
+        function getElementType(element) {
+            return element.classList.contains('thinking') ? 'thinking' : 'speaking';
+        }
+
+        // Process sequence by ID (for continuing sequences)
+        function processSequenceById(sequenceId, area, areaId) {
+            const seqState = speakingState.currentSequences.get(sequenceId);
+            if (!seqState) return;
+            
+            // Check if already completed
+            if (speakingState.processedThoughts.has(sequenceId)) {
+                return;
+            }
+            
+            // Don't start if opposite type is currently showing
+            if (speakingState.currentDisplayType && speakingState.currentDisplayType !== seqState.type) {
+                // Try again later
+                setTimeout(() => {
+                    if (speakingState.activeAreas.has(areaId)) {
+                        processSequenceById(sequenceId, area, areaId);
+                    }
+                }, 1000);
+                return;
+            }
+            
+            // If sequence is paused, don't continue
+            if (seqState.paused) {
+                return;
+            }
+            
+            // If already processing, don't start again
+            if (seqState.processing) {
+                return;
+            }
+            
+            continueSequence(sequenceId, areaId);
+        }
+
+        // Continue sequence execution
+        function continueSequence(sequenceId, areaId) {
+            const seqState = speakingState.currentSequences.get(sequenceId);
+            if (!seqState) return;
+            
+            const children = seqState.children;
+            
+            if (seqState.index < children.length) {
+                seqState.processing = true;
+                speakingState.runningSequences.add(sequenceId);
+                speakingState.currentDisplayType = seqState.type;
+                
+                // Create container if needed
+                if (!seqState.container) {
+                    const sequenceContainer = document.createElement('div');
+                    sequenceContainer.className = seqState.className;
+                    document.getElementById('active-thought-or-saying').appendChild(sequenceContainer);
+                    seqState.container = sequenceContainer;
+                }
+                
+                const childClone = children[seqState.index].cloneNode(true);
+                seqState.container.appendChild(childClone);
+                
+                // Add to log
+                addToLog(childClone.textContent, getElementType(childClone));
+                
+                seqState.index++;
+                
+                // Schedule next item in sequence - wait for click
+                if (seqState.index < children.length) {
+                    // Not the last message - show arrow
+                    childClone.classList.add('waiting-for-click');
+                    
+                    speakingState.waitingForClick = true;
+                    speakingState.clickCallback = () => {
+                        // Remove cursor indicator
+                        childClone.classList.remove('waiting-for-click');
+                        
+                        seqState.processing = false;
+                        if (speakingState.activeAreas.has(areaId)) {
+                            // Still in area - continue to next thought immediately
+                            processSequenceById(sequenceId, null, areaId);
+                            
+                            // Schedule fade for current thought after a delay
+                            setTimeout(() => {
+                                childClone.classList.add('fade');
+                                setTimeout(() => childClone.remove(), 2000);
+                            }, 8000); // Fade after 8 seconds
+                        } else {
+                            // Left area - just clean up and pause
+                            seqState.paused = true;
+                            speakingState.currentDisplayType = null;
+                            
+                            // Fade immediately when outside area
+                            childClone.classList.add('fade');
+                            setTimeout(() => {
+                                childClone.remove();
+                                if (seqState.container && seqState.container.parentNode) {
+                                    seqState.container.remove();
+                                    seqState.container = null;
+                                }
+                            }, 2000);
+                        }
+                    };
+                } else {
+                    // Last item - show underlined x
+                    childClone.classList.add('waiting-for-click', 'last-message');
+                    
+                    speakingState.waitingForClick = true;
+                    speakingState.clickCallback = () => {
+                        // Click on last message dismisses everything with cascading fade
+                        childClone.classList.remove('waiting-for-click', 'last-message');
+                        
+                        // Get all children in the sequence container
+                        const allChildren = Array.from(seqState.container.children);
+                        
+                        // Fade all displayed elements sequentially (first to last)
+                        allChildren.forEach((element, index) => {
+                            setTimeout(() => {
+                                if (element && element.parentNode) {
+                                    element.classList.add('fade');
+                                    setTimeout(() => {
+                                        if (element.parentNode) {
+                                            element.remove();
+                                        }
+                                    }, 2000);
+                                }
+                            }, index * 200); // 200ms offset between each fade
+                        });
+                        
+                        // Sequence complete
+                        seqState.processing = false;
+                        speakingState.processedThoughts.add(sequenceId);
+                        speakingState.runningSequences.delete(sequenceId);
+                        speakingState.currentDisplayType = null;
+                        
+                        const containerToRemove = seqState.container;
+                        
+                        // Wait for all fades to complete before removing container
+                        const totalFadeTime = allChildren.length * 200 + 2000;
+                        setTimeout(() => {
+                            if (containerToRemove && containerToRemove.parentNode) {
+                                containerToRemove.remove();
+                            }
+                            
+                            // Trigger next sequence if any
+                            if (speakingState.activeAreas.has(areaId)) {
+                                setTimeout(() => {
+                                    const areas = document.querySelectorAll('#speaking-elements > article');
+                                    areas.forEach((a, idx) => {
+                                        if (`area-${idx}` === areaId) {
+                                            processArea(a, areaId);
+                                        }
+                                    });
+                                }, 100);
+                            }
+                        }, totalFadeTime);
+                    };
+                }
+            }
+        }
+
+        // Show a thought/saying in the active area
+        function showThought(element, isSequenceParent = false) {
+            const activeContainer = document.getElementById('active-thought-or-saying');
+            const clone = element.cloneNode(true);
+            
+            if (isSequenceParent) {
+                // Just add the sequence container, don't show content yet
+                clone.innerHTML = ''; // Clear children, we'll add them one by one
+                activeContainer.appendChild(clone);
+                return clone;
+            }
+            
+            activeContainer.appendChild(clone);
+            
+            // Add to log
+            addToLog(clone.textContent, getElementType(clone));
+            
+            // Set timeout to fade after 10 seconds
+            setTimeout(() => {
+                clone.classList.add('fade');
+                
+                // Remove element after fade completes (2s transition)
+                setTimeout(() => {
+                    clone.remove();
+                }, 2000);
+            }, 10000);
+            
+            return clone;
+        }
+
+        // Process a sequence (works for both thinking and speaking)
+        function processSequence(sequenceDiv, area, areaId) {
+            const sequenceId = getThoughtId(sequenceDiv, area);
+            
+            // Check if already processed
+            if (speakingState.processedThoughts.has(sequenceId)) {
+                return;
+            }
+            
+            // Get or initialize sequence state
+            if (!speakingState.currentSequences.has(sequenceId)) {
+                // Determine type of this sequence (thinking or speaking)
+                const sequenceType = getElementType(sequenceDiv);
+                
+                // Store the children at initialization to avoid DOM issues
+                const children = Array.from(sequenceDiv.children).map(child => child.cloneNode(true));
+                const className = sequenceDiv.className;
+                
+                speakingState.currentSequences.set(sequenceId, {
+                    index: 0,
+                    container: null,
+                    paused: false,
+                    processing: false,
+                    type: sequenceType,
+                    children: children, // Store cloned children
+                    className: className // Store class for container creation
+                });
+                
+                // Remove original sequence div from DOM immediately
+                sequenceDiv.remove();
+            }
+            
+            // Now process using ID
+            processSequenceById(sequenceId, area, areaId);
+        }
+
+        // Process random items (thinking or speaking) in an area
+        function processRandomThoughts(randomContainer, area, areaId) {
+            // Don't trigger if sequence is in progress in this random container
+            if (isSequenceRunningInRandom(randomContainer, area)) {
+                // Check again later
+                const timeoutId = setTimeout(() => {
+                    if (speakingState.activeAreas.has(areaId)) {
+                        processRandomThoughts(randomContainer, area, areaId);
+                    }
+                }, 2000);
+                speakingState.randomTimeouts.set(areaId, timeoutId);
+                return;
+            }
+            
+            // Don't trigger if any sequence is currently showing
+            if (speakingState.currentDisplayType !== null) {
+                // Check again later
+                const timeoutId = setTimeout(() => {
+                    if (speakingState.activeAreas.has(areaId)) {
+                        processRandomThoughts(randomContainer, area, areaId);
+                    }
+                }, 2000);
+                speakingState.randomTimeouts.set(areaId, timeoutId);
+                return;
+            }
+            
+            // Get all random items (direct children that are <p> tags, thinking or speaking)
+            const thoughts = Array.from(randomContainer.children).filter(el => 
+                el.tagName === 'P' && !speakingState.processedThoughts.has(getThoughtId(el, area))
+            );
+            
+            if (thoughts.length === 0) {
+                return; // No more random items
+            }
+            
+            // Pick a random item
+            const thought = thoughts[Math.floor(Math.random() * thoughts.length)];
+            
+            // Check probability
+            const probability = parseFloat(thought.dataset.probability) || 1.0;
+            if (Math.random() > probability) {
+                // Didn't pass probability check, try again later
+                const delay = 4000 + Math.random() * 6000; // 4-10 seconds
+                const timeoutId = setTimeout(() => {
+                    if (speakingState.activeAreas.has(areaId)) {
+                        processRandomThoughts(randomContainer, area, areaId);
+                    }
+                }, delay);
+                speakingState.randomTimeouts.set(areaId, timeoutId);
+                return;
+            }
+            
+            // Show the item (thinking or speaking)
+            showThought(thought);
+            
+            // Mark as processed and remove from DOM
+            speakingState.processedThoughts.add(getThoughtId(thought, area));
+            thought.remove();
+            
+            // Schedule next random item
+            const delay = 4000 + Math.random() * 6000; // 4-10 seconds
+            const timeoutId = setTimeout(() => {
+                if (speakingState.activeAreas.has(areaId)) {
+                    processRandomThoughts(randomContainer, area, areaId);
+                }
+            }, delay);
+            speakingState.randomTimeouts.set(areaId, timeoutId);
+        }
+
+        // Process area when player enters (handles both thinking and speaking)
+        function processArea(area, areaId) {
+            const areaIndex = Array.from(document.querySelectorAll('#speaking-elements > article')).indexOf(area);
+            
+            // First check for paused sequences to resume
+            for (const [seqId, seqState] of speakingState.currentSequences) {
+                if (seqId.startsWith(`area${areaIndex}-`) && seqState.paused && !speakingState.processedThoughts.has(seqId)) {
+                    seqState.paused = false;
+                    processSequenceById(seqId, area, areaId);
+                    return; // Only process one sequence at a time
+                }
+            }
+            
+            // Process direct sequences (not inside .random)
+            const directSequences = Array.from(area.querySelectorAll(':scope > .sequence'));
+            for (const seq of directSequences) {
+                const seqId = getThoughtId(seq, area);
+                
+                // Start new sequence if not already processed
+                if (!speakingState.processedThoughts.has(seqId)) {
+                    processSequence(seq, area, areaId);
+                    return; // Only process one sequence at a time
+                }
+            }
+            
+            // Process random container
+            const randomContainer = area.querySelector('.random');
+            if (randomContainer) {
+                // Check for sequences inside random that need starting
+                const randomSequences = randomContainer.querySelectorAll('.sequence');
+                for (const seq of randomSequences) {
+                    const seqId = getThoughtId(seq, area);
+                    
+                    // Start new sequence if not already processed
+                    if (!speakingState.processedThoughts.has(seqId)) {
+                        processSequence(seq, area, areaId);
+                        return; // Only process one sequence at a time
+                    }
+                }
+                
+                // If no sequences, then start random thoughts/sayings loop
+                processRandomThoughts(randomContainer, area, areaId);
+            }
+        }
+
+        // Check areas each frame
+        function checkSpeakingAreas() {
+            const areas = document.querySelectorAll('#speaking-elements > article');
+            
+            areas.forEach((area, index) => {
+                const areaId = `area-${index}`;
+                const inArea = isInArea(area);
+                const wasInArea = speakingState.activeAreas.has(areaId);
+                
+                if (inArea && !wasInArea) {
+                    // Entered area
+                    speakingState.activeAreas.add(areaId);
+                    processArea(area, areaId);
+                } else if (!inArea && wasInArea) {
+                    // Left area
+                    speakingState.activeAreas.delete(areaId);
+                    
+                    // Keep displayed items visible but pause sequences
+                    // Clicks will still work to dismiss current thought, but won't start next one
+                    
+                    // Pause all sequences
+                    speakingState.currentSequences.forEach((seqState, seqId) => {
+                        // Check if this sequence belongs to this area
+                        if (seqId.startsWith(`area${index}-`)) {
+                            seqState.paused = true;
+                            seqState.processing = false;
+                            
+                            // Remove from running sequences
+                            speakingState.runningSequences.delete(seqId);
+                        }
+                    });
+                    
+                    // Don't clear display type yet - let current thought finish
+                    // Don't clear click callback - let clicks still work
+                    
+                    // Clear random timeouts
+                    const timeoutId = speakingState.randomTimeouts.get(areaId);
+                    if (timeoutId) {
+                        clearTimeout(timeoutId);
+                        speakingState.randomTimeouts.delete(areaId);
+                    }
+                }
+            });
+        }
+
+        // Draw debug areas on canvas
+        function drawDebugAreas() {
+            if (!DEBUG_MODE) return;
+            
+            const areas = document.querySelectorAll('#speaking-elements > article');
+            
+            areas.forEach(area => {
+                const xStart = parseFloat(area.dataset.xStart);
+                const yStart = parseFloat(area.dataset.yStart);
+                const xEnd = parseFloat(area.dataset.xEnd);
+                const yEnd = parseFloat(area.dataset.yEnd);
+                
+                const width = xEnd - xStart;
+                const height = yEnd - yStart;
+                
+                ctx.strokeStyle = 'rgba(100, 100, 255, 0.3)';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([5, 5]);
+                ctx.strokeRect(xStart, yStart, width, height);
+                ctx.setLineDash([]);
+                
+                // Fill with semi-transparent color
+                ctx.fillStyle = 'rgba(100, 100, 255, 0.05)';
+                ctx.fillRect(xStart, yStart, width, height);
+            });
+        }
+
+        // Keyboard controls for debug mode and log
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'd' || e.key === 'D') {
+                DEBUG_MODE = !DEBUG_MODE;
+                console.log('Debug mode:', DEBUG_MODE ? 'ON' : 'OFF');
+            }
+            if (e.key === 'l' || e.key === 'L') {
+                SHOW_LOG = !SHOW_LOG;
+                const log = document.getElementById('log');
+                log.style.display = SHOW_LOG ? 'block' : 'none';
+                console.log('Log:', SHOW_LOG ? 'VISIBLE' : 'HIDDEN');
+            }
+        });
+
+        // Start animation loop (after all functions are defined)
+        animate();
     </script>
 
     <section id="map-elements">
@@ -306,15 +929,15 @@
     <section id="speaking-elements">
         <article data-x-start="-400" data-y-start="-400" data-x-end="400" data-y-end="400">
             <div class="random">
-                <div class="speaking sequence">
-                    <p>So, there are some random sentences that I can say in sequence</p>
-                    <p>Just like this one...</p>
-                    <p>They appear in the sequence that they are in the document</p>
+                <div class="sequence">
+                    <p class="speaking">So, there are some random sentences that I can say in sequence</p>
+                    <p class="speaking">Just like this one...</p>
+                    <p class="speaking">They appear in the sequence that they are in the document</p>
                 </div>
-                <div class="thinking sequence">
-                    <p>They same think for thoughts...</p>
-                    <p>They can also appear in a sequence.</p>
-                    <p>Just a different style</p>
+                <div class="sequence">
+                    <p class="thinking">They same thing for thoughts...</p>
+                    <p class="thinking">They can also appear in a sequence.</p>
+                    <p class="thinking">Just a different style</p>
                 </div>
                 <p class="thinking">Random thoughts, can appear at any time and in any order. While the player is in the area of data-x and y</p>
                 <p class="thinking" data-probability="0.1">This thought has only a 10% likelihood of appearing</p>
@@ -330,10 +953,19 @@
         </article>
     </section>
     <section id="log">
-        <!-- Here all the thoughts appear that have been spoken or thought, with a timestamp. Also current thoughts and sayings appear here.-->
+        <!-- Log of all items (thinking/speaking) with timestamp and coordinates -->
     </section>
     <section id="active-thought-or-saying">
-        <!-- Here the current thought or saying appears. It fades over time. It basically gets copied from the section above once their time comes. -->
+        <!-- Current thought or saying appears here. Works identically for both thinking and speaking. Positioned next to player character. -->
     </section>
+    <div id="controls-info">
+        Click: Continue | Press D: Toggle Debug | Press L: Toggle Log
+    </div>
+    <script>
+        // Hide controls info after 5 seconds
+        setTimeout(() => {
+            document.getElementById('controls-info').classList.add('hidden');
+        }, 5000);
+    </script>
 </body>
 </html>
